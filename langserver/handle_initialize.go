@@ -22,16 +22,33 @@ func (h *langHandler) handleInitialize(_ context.Context, conn *jsonrpc2.Conn, r
 	}
 
 	// https://microsoft.github.io/language-server-protocol/specification#initialize
-	// The rootUri of the workspace. Is null if no folder is open.
+	// rootUri/rootPath name the single workspace root (deprecated in favour of
+	// workspaceFolders); any of them may be null, and rootUri may use a
+	// non-file scheme (e.g. untitled:). None of that should fail initialize.
+	rootPath := params.RootPath
 	if params.RootURI != "" {
-		rootPath, err := fromURI(params.RootURI)
-		if err != nil {
-			return nil, err
+		if p, err := fromURI(params.RootURI); err == nil {
+			rootPath = p
+		} else if h.logger != nil {
+			h.logger.Printf("initialize: ignoring non-file rootUri %q: %v", params.RootURI, err)
 		}
+	}
+	if rootPath != "" {
 		h.mu.Lock()
 		h.rootPath = filepath.Clean(rootPath)
 		h.mu.Unlock()
 		h.addFolder(rootPath)
+	}
+	for _, wf := range params.WorkspaceFolders {
+		if p, err := fromURI(wf.URI); err == nil {
+			h.addFolder(p)
+			if rootPath == "" {
+				h.mu.Lock()
+				h.rootPath = filepath.Clean(p)
+				h.mu.Unlock()
+				rootPath = p
+			}
+		}
 	}
 
 	var completion *CompletionProvider

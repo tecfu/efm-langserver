@@ -52,7 +52,9 @@ func (h *langHandler) didChangeConfiguration(config *Config) (any, error) {
 		f, err := os.OpenFile(config.LogFile, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o660)
 		if err == nil {
 			if h.logger != nil {
-				if w, ok := h.logger.Writer().(*os.File); ok {
+				// Only close a previously opened log file; the default
+				// logger writes to stderr, which must never be closed.
+				if w, ok := h.logger.Writer().(*os.File); ok && w != os.Stderr && w != os.Stdout {
 					w.Close()
 				}
 			}

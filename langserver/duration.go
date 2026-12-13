@@ -3,6 +3,7 @@ package langserver
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -38,16 +39,37 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 // UnmarshalYAML method Unmash duration from string or decimal
 func (d *Duration) UnmarshalYAML(unmarshal func(any) error) error {
-	var s string
-	if err := unmarshal(&s); err != nil {
+	var v any
+	if err := unmarshal(&v); err != nil {
 		return err
 	}
-
-	duration, err := time.ParseDuration(s)
-	if err != nil {
-		return err
+	switch value := v.(type) {
+	case string:
+		// Plain integers are nanoseconds, matching the JSON path;
+		// otherwise Go duration syntax ("1s", "200ms", ...).
+		if dur, err := time.ParseDuration(value); err == nil {
+			*d = Duration(dur)
+			return nil
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return err
+		}
+		*d = Duration(time.Duration(n))
+		return nil
+	case int:
+		*d = Duration(time.Duration(value))
+		return nil
+	case int64:
+		*d = Duration(time.Duration(value))
+		return nil
+	case uint64:
+		*d = Duration(time.Duration(value))
+		return nil
+	case float64:
+		*d = Duration(time.Duration(value))
+		return nil
+	default:
+		return errors.New("invalid duration")
 	}
-
-	*d = Duration(duration)
-	return nil
 }

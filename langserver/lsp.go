@@ -8,7 +8,9 @@ type DocumentURI string
 // InitializeParams is
 type InitializeParams struct {
 	ProcessID             int                `json:"processId,omitempty"`
+	RootPath              string             `json:"rootPath,omitempty"`
 	RootURI               DocumentURI        `json:"rootUri,omitempty"`
+	WorkspaceFolders      []WorkspaceFolder  `json:"workspaceFolders,omitempty"`
 	InitializationOptions *InitializeOptions `json:"initializationOptions,omitempty"`
 	Capabilities          ClientCapabilities `json:"capabilities,omitempty"`
 	Trace                 string             `json:"trace,omitempty"`
@@ -141,7 +143,7 @@ type TextDocumentPositionParams struct {
 // CompletionParams is
 type CompletionParams struct {
 	TextDocumentPositionParams
-	CompletionContext CompletionContext `json:"contentChanges"`
+	CompletionContext CompletionContext `json:"context"`
 }
 
 // CompletionContext is
@@ -402,7 +404,7 @@ type DidChangeConfigurationParams struct {
 
 // NotificationMessage is
 type NotificationMessage struct {
-	Method string `json:"message"`
+	Method string `json:"method"`
 	Params any    `json:"params"`
 }
 

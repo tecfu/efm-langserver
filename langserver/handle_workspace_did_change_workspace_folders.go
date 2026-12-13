@@ -23,17 +23,19 @@ func (h *langHandler) handleDidChangeWorkspaceWorkspaceFolders(_ context.Context
 func (h *langHandler) didChangeWorkspaceFolders(params *DidChangeWorkspaceFoldersParams) (result any, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	var folders []string
+	folders := append([]string{}, h.folders...)
 	for _, removed := range params.Event.Removed {
-		for _, folder := range h.folders {
+		kept := folders[:0]
+		for _, folder := range folders {
 			if toURI(folder) != removed.URI {
-				folders = append(folders, folder)
+				kept = append(kept, folder)
 			}
 		}
+		folders = kept
 	}
 	for _, added := range params.Event.Added {
 		found := false
-		for _, folder := range h.folders {
+		for _, folder := range folders {
 			if toURI(folder) == added.URI {
 				found = true
 				break

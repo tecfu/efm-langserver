@@ -106,7 +106,9 @@ func (h *langHandler) executeCommand(params *ExecuteCommandParams) (any, error) 
 				arg = tmp
 				args = append(args, arg)
 			}
-			cmd = exec.Command("cmd", args...)
+			cmdCtx, cancelCmd := context.WithTimeout(context.Background(), toolTimeout)
+			defer cancelCmd()
+			cmd = exec.CommandContext(cmdCtx, "cmd", args...)
 		} else {
 			args = []string{"-c", replaceCommandInputFilename(command.Command, fname, h.rootPath)}
 			for _, v := range command.Arguments {
@@ -119,7 +121,9 @@ func (h *langHandler) executeCommand(params *ExecuteCommandParams) (any, error) 
 				arg = tmp
 				args = append(args, arg)
 			}
-			cmd = exec.Command("sh", args...)
+			cmdCtx, cancelCmd := context.WithTimeout(context.Background(), toolTimeout)
+			defer cancelCmd()
+			cmd = exec.CommandContext(cmdCtx, "sh", args...)
 		}
 		cmd.Dir = h.rootPath
 		cmd.Env = os.Environ()
@@ -132,6 +136,9 @@ func (h *langHandler) executeCommand(params *ExecuteCommandParams) (any, error) 
 		}
 		output = string(b)
 	} else {
+		if command.Command != ":reload-config" {
+			return nil, fmt.Errorf("unknown builtin command: %v", command.Command)
+		}
 		if command.Command == ":reload-config" {
 			config, err := LoadConfig(h.filename)
 			if err != nil {

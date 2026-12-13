@@ -38,6 +38,7 @@ func (h *langHandler) findTag(fname string, tag string) ([]Location, error) {
 
 	locations := []Location{}
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBytes)
 	for scanner.Scan() {
 		text := scanner.Text()
 		if strings.HasPrefix(text, "!") {

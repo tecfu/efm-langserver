@@ -118,13 +118,16 @@ func (h *langHandler) symbol(uri DocumentURI) ([]SymbolInformation, error) {
 			return nil, fmt.Errorf("invalid error-format: %v", config.SymbolFormats)
 		}
 
+		cmdCtx, cancelCmd := context.WithTimeout(context.Background(), toolTimeout)
+		defer cancelCmd()
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
-			cmd = exec.Command("cmd", "/c", command)
+			cmd = exec.CommandContext(cmdCtx, "cmd", "/c", command)
 		} else {
-			cmd = exec.Command("sh", "-c", command)
+			cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
 		}
-		cmd.Dir = h.findRootPath(fname, config)
+		rootPath := h.findRootPath(fname, config)
+		cmd.Dir = rootPath
 		cmd.Env = append(os.Environ(), config.Env...)
 		if config.SymbolStdin {
 			cmd.Stdin = strings.NewReader(f.Text)
@@ -138,6 +141,7 @@ func (h *langHandler) symbol(uri DocumentURI) ([]SymbolInformation, error) {
 		}
 
 		scanner := bufio.NewScanner(bytes.NewReader(b))
+		scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBytes)
 		for scanner.Scan() {
 			var m *errorformat.Match
 			for _, ef := range efms.Efms {
@@ -156,6 +160,11 @@ func (h *langHandler) symbol(uri DocumentURI) ([]SymbolInformation, error) {
 			}
 			if m.C == 0 {
 				m.C = 1
+			}
+			// Resolve relative paths against the directory the tool ran in,
+			// not the server process's cwd.
+			if !filepath.IsAbs(m.F) {
+				m.F = filepath.Join(rootPath, m.F)
 			}
 			path, err := filepath.Abs(m.F)
 			if err != nil {

@@ -82,11 +82,13 @@ func (h *langHandler) completion(uri DocumentURI, params *CompletionParams) ([]C
 		}
 		command = replaceCommandInputFilename(command, fname, h.rootPath)
 
+		cmdCtx, cancelCmd := context.WithTimeout(context.Background(), toolTimeout)
+		defer cancelCmd()
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
-			cmd = exec.Command("cmd", "/c", command)
+			cmd = exec.CommandContext(cmdCtx, "cmd", "/c", command)
 		} else {
-			cmd = exec.Command("sh", "-c", command)
+			cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
 		}
 		cmd.Dir = h.findRootPath(fname, config)
 		cmd.Env = append(os.Environ(), config.Env...)
@@ -104,6 +106,7 @@ func (h *langHandler) completion(uri DocumentURI, params *CompletionParams) ([]C
 
 		result := []CompletionItem{}
 		scanner := bufio.NewScanner(bytes.NewReader(b))
+		scanner.Buffer(make([]byte, 0, 64*1024), maxScannerBytes)
 		for scanner.Scan() {
 			result = append(result, CompletionItem{
 				Label:      scanner.Text(),

@@ -107,13 +107,15 @@ func (h *langHandler) hover(uri DocumentURI, params *HoverParams) (*Hover, error
 		if !config.HoverStdin && !strings.Contains(command, "${INPUT}") {
 			command = command + " ${INPUT}"
 		}
-		command = strings.Replace(command, "${INPUT}", word, -1)
+		command = strings.Replace(command, "${INPUT}", shellQuotePath(word), -1)
 
+		cmdCtx, cancelCmd := context.WithTimeout(context.Background(), toolTimeout)
+		defer cancelCmd()
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
-			cmd = exec.Command("cmd", "/c", command)
+			cmd = exec.CommandContext(cmdCtx, "cmd", "/c", command)
 		} else {
-			cmd = exec.Command("sh", "-c", command)
+			cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
 		}
 		cmd.Dir = h.findRootPath(fname, config)
 		cmd.Env = append(os.Environ(), config.Env...)

@@ -36,6 +36,14 @@ const (
 	eventTypeOpen
 )
 
+// toolTimeout bounds a single external tool invocation (lint, format,
+// hover, completion, symbol, code action). Without it a hung tool wedges
+// the sequential JSON-RPC loop forever, including shutdown requests.
+const toolTimeout = 30 * time.Second
+
+// maxScannerBytes bounds a single scanned output line from a tool.
+const maxScannerBytes = 10 << 20
+
 type lintRequest struct {
 	URI       DocumentURI
 	EventType eventType
@@ -76,39 +84,39 @@ type Passthrough struct {
 
 // Language is
 type Language struct {
-	Prefix             string            `yaml:"prefix" json:"prefix"`
-	LintFormats        []string          `yaml:"lint-formats" json:"lintFormats"`
-	LintStdin          bool              `yaml:"lint-stdin" json:"lintStdin"`
-	LintOffset         int               `yaml:"lint-offset" json:"lintOffset"`
-	LintOffsetColumns  int               `yaml:"lint-offset-columns" json:"lintOffsetColumns"`
-	LintCommand        string            `yaml:"lint-command" json:"lintCommand"`
-	LintIgnoreExitCode bool              `yaml:"lint-ignore-exit-code" json:"lintIgnoreExitCode"`
-	LintCategoryMap    map[string]string `yaml:"lint-category-map" json:"lintCategoryMap"`
-	LintSource         string            `yaml:"lint-source" json:"lintSource"`
-	LintSeverity       int               `yaml:"lint-severity" json:"lintSeverity"`
-	LintWorkspace      bool              `yaml:"lint-workspace" json:"lintWorkspace"`
-	LintAfterOpen      bool              `yaml:"lint-after-open" json:"lintAfterOpen"`
-	LintOnSave         bool              `yaml:"lint-on-save" json:"lintOnSave"`
-	LintJQ             string            `yaml:"lint-jq" json:"lintJq"`
-	FormatCommand      string            `yaml:"format-command" json:"formatCommand"`
+	Prefix               string            `yaml:"prefix" json:"prefix"`
+	LintFormats          []string          `yaml:"lint-formats" json:"lintFormats"`
+	LintStdin            bool              `yaml:"lint-stdin" json:"lintStdin"`
+	LintOffset           int               `yaml:"lint-offset" json:"lintOffset"`
+	LintOffsetColumns    int               `yaml:"lint-offset-columns" json:"lintOffsetColumns"`
+	LintCommand          string            `yaml:"lint-command" json:"lintCommand"`
+	LintIgnoreExitCode   bool              `yaml:"lint-ignore-exit-code" json:"lintIgnoreExitCode"`
+	LintCategoryMap      map[string]string `yaml:"lint-category-map" json:"lintCategoryMap"`
+	LintSource           string            `yaml:"lint-source" json:"lintSource"`
+	LintSeverity         int               `yaml:"lint-severity" json:"lintSeverity"`
+	LintWorkspace        bool              `yaml:"lint-workspace" json:"lintWorkspace"`
+	LintAfterOpen        bool              `yaml:"lint-after-open" json:"lintAfterOpen"`
+	LintOnSave           bool              `yaml:"lint-on-save" json:"lintOnSave"`
+	LintJQ               string            `yaml:"lint-jq" json:"lintJq"`
+	FormatCommand        string            `yaml:"format-command" json:"formatCommand"`
 	FormatCanRange       bool              `yaml:"format-can-range" json:"formatCanRange"`
 	FormatIgnoreExitCode bool              `yaml:"format-ignore-exit-code" json:"formatIgnoreExitCode"`
-	FormatStdin        bool              `yaml:"format-stdin" json:"formatStdin"`
-	FormatInplace      bool              `yaml:"format-inplace" json:"formatInplace"`
-	SymbolCommand      string            `yaml:"symbol-command" json:"symbolCommand"`
-	SymbolStdin        bool              `yaml:"symbol-stdin" json:"symbolStdin"`
-	SymbolFormats      []string          `yaml:"symbol-formats" json:"symbolFormats"`
-	CompletionCommand  string            `yaml:"completion-command" json:"completionCommand"`
-	CompletionStdin    bool              `yaml:"completion-stdin" json:"completionStdin"`
-	HoverCommand       string            `yaml:"hover-command" json:"hoverCommand"`
-	HoverStdin         bool              `yaml:"hover-stdin" json:"hoverStdin"`
-	HoverType          string            `yaml:"hover-type" json:"hoverType"`
-	HoverChars         string            `yaml:"hover-chars" json:"hoverChars"`
-	Env                []string          `yaml:"env" json:"env"`
-	RootMarkers        []string          `yaml:"root-markers" json:"rootMarkers"`
-	RequireMarker      bool              `yaml:"require-marker" json:"requireMarker"`
-	Commands           []Command         `yaml:"commands" json:"commands"`
-	Passthrough        *Passthrough      `yaml:"passthrough" json:"passthrough"`
+	FormatStdin          bool              `yaml:"format-stdin" json:"formatStdin"`
+	FormatInplace        bool              `yaml:"format-inplace" json:"formatInplace"`
+	SymbolCommand        string            `yaml:"symbol-command" json:"symbolCommand"`
+	SymbolStdin          bool              `yaml:"symbol-stdin" json:"symbolStdin"`
+	SymbolFormats        []string          `yaml:"symbol-formats" json:"symbolFormats"`
+	CompletionCommand    string            `yaml:"completion-command" json:"completionCommand"`
+	CompletionStdin      bool              `yaml:"completion-stdin" json:"completionStdin"`
+	HoverCommand         string            `yaml:"hover-command" json:"hoverCommand"`
+	HoverStdin           bool              `yaml:"hover-stdin" json:"hoverStdin"`
+	HoverType            string            `yaml:"hover-type" json:"hoverType"`
+	HoverChars           string            `yaml:"hover-chars" json:"hoverChars"`
+	Env                  []string          `yaml:"env" json:"env"`
+	RootMarkers          []string          `yaml:"root-markers" json:"rootMarkers"`
+	RequireMarker        bool              `yaml:"require-marker" json:"requireMarker"`
+	Commands             []Command         `yaml:"commands" json:"commands"`
+	Passthrough          *Passthrough      `yaml:"passthrough" json:"passthrough"`
 }
 
 // NewHandler create JSON-RPC handler for this language server.
@@ -129,41 +137,41 @@ func NewHandler(config *Config) jsonrpc2.Handler {
 		lintTimer:         nil,
 
 		formatDebounce: time.Duration(config.FormatDebounce),
-		formatTimer:    nil,
+		formatTimers:   make(map[DocumentURI]*time.Timer),
 		conn:           nil,
 		filename:       config.Filename,
 		rootMarkers:    *config.RootMarkers,
 		triggerChars:   config.TriggerChars,
 
-		lastPublishedURIs: make(map[string]map[DocumentURI]struct{}),
+		lastPublishedURIs:  make(map[string]map[DocumentURI]struct{}),
 		passthroughServers: make(map[string]*PassthroughServer),
 		pendingLints:       make(map[DocumentURI]eventType),
 	}
-	
+
 	// Log configuration information for debugging
 	handler.logger.Printf("Initializing language handler with %d language configurations", len(handler.configs))
 	for langID, langConfigs := range handler.configs {
 		for _, cfg := range langConfigs {
 			if cfg.Passthrough != nil {
-				handler.logger.Printf("Found passthrough configuration for language %s: %s %v", 
+				handler.logger.Printf("Found passthrough configuration for language %s: %s %v",
 					langID, cfg.Passthrough.Command, cfg.Passthrough.Args)
 			}
 		}
 	}
-	
+
 	go handler.linter()
 	return jsonrpc2.HandlerWithError(handler.handle)
 }
 
 // PassthroughServer represents a connection to another language server
 type PassthroughServer struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	conn   *jsonrpc2.Conn
-	mutex  sync.Mutex
-	logger *log.Logger
-	langID string
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	stdout  io.ReadCloser
+	conn    *jsonrpc2.Conn
+	mutex   sync.Mutex
+	logger  *log.Logger
+	langID  string
 	command string
 }
 
@@ -179,7 +187,7 @@ type langHandler struct {
 	lintDebounce      time.Duration
 	lintTimer         *time.Timer
 	formatDebounce    time.Duration
-	formatTimer       *time.Timer
+	formatTimers      map[DocumentURI]*time.Timer
 	conn              *jsonrpc2.Conn
 	rootPath          string
 	filename          string
@@ -189,10 +197,10 @@ type langHandler struct {
 
 	// lastPublishedURIs is mapping from LanguageID string to mapping of
 	// whether diagnostics are published in a DocumentURI or not.
-	lastPublishedURIs   map[string]map[DocumentURI]struct{}
-	passthroughServers  map[string]*PassthroughServer
-	pendingLints        map[DocumentURI]eventType
-	isShutdown          bool
+	lastPublishedURIs  map[string]map[DocumentURI]struct{}
+	passthroughServers map[string]*PassthroughServer
+	pendingLints       map[DocumentURI]eventType
+	isShutdown         bool
 }
 
 // File is
@@ -350,9 +358,11 @@ func (h *langHandler) linter() {
 					diagURI = lintReq.URI
 				}
 				version := 0
-				if _, ok := h.files[lintReq.URI]; ok {
-					version = h.files[lintReq.URI].Version
+				h.mu.Lock()
+				if f, ok := h.files[diagURI]; ok {
+					version = f.Version
 				}
+				h.mu.Unlock()
 				h.conn.Notify(
 					ctx,
 					"textDocument/publishDiagnostics",
@@ -409,7 +419,10 @@ func (h *langHandler) findRootPath(fname string, lang Language) string {
 	}
 
 	for _, folder := range h.folders {
-		if len(fname) > len(folder) && strings.EqualFold(fname[:len(folder)], folder) {
+		// Require a path-separator boundary so folder "/proj" does not
+		// match files under "/project2".
+		if len(fname) > len(folder) && strings.EqualFold(fname[:len(folder)], folder) &&
+			(fname[len(folder)] == '/' || fname[len(folder)] == '\\') {
 			return folder
 		}
 	}
@@ -427,10 +440,18 @@ func isFilename(s string) bool {
 }
 
 func (h *langHandler) lint(ctx context.Context, uri DocumentURI, eventType eventType) (map[DocumentURI][]Diagnostic, error) {
-	f, ok := h.files[uri]
+	// Snapshot the file under lock: lint runs on the linter goroutine while
+	// didOpen/didChange/didClose mutate h.files and File fields on the
+	// handler goroutine.
+	h.mu.Lock()
+	f0, ok := h.files[uri]
 	if !ok {
+		h.mu.Unlock()
 		return nil, fmt.Errorf("document not found: %v", uri)
 	}
+	fCopy := *f0
+	h.mu.Unlock()
+	f := &fCopy
 
 	fname, err := fromURI(uri)
 	if err != nil {
@@ -492,6 +513,20 @@ func (h *langHandler) lint(ctx context.Context, uri DocumentURI, eventType event
 	}
 	if cfgs, ok := h.configs[wildcard]; ok {
 		for _, cfg := range cfgs {
+			// Wildcard configs obey the same gating as per-language ones.
+			if dir := matchRootPath(fname, cfg.RootMarkers); dir == "" && cfg.RequireMarker {
+				continue
+			}
+			switch eventType {
+			case eventTypeOpen:
+				if !cfg.LintAfterOpen {
+					continue
+				}
+			case eventTypeChange:
+				if cfg.LintOnSave {
+					continue
+				}
+			}
 			if cfg.LintCommand != "" {
 				if h.loglevel >= 1 {
 					h.logger.Printf("appending wildcard tool for language `%s` with lint command: `%s`", f.LanguageID, cfg.LintCommand)
@@ -533,11 +568,13 @@ func (h *langHandler) lint(ctx context.Context, uri DocumentURI, eventType event
 	for i, config := range configs {
 		// To publish empty diagnostics when errors are fixed
 		if config.LintWorkspace {
+			h.mu.Lock()
 			for lastPublishedURI := range h.lastPublishedURIs[f.LanguageID] {
 				if _, ok := uriToDiagnostics[lastPublishedURI]; !ok {
 					uriToDiagnostics[lastPublishedURI] = []Diagnostic{}
 				}
 			}
+			h.mu.Unlock()
 		}
 
 		if config.LintCommand == "" {
@@ -561,11 +598,13 @@ func (h *langHandler) lint(ctx context.Context, uri DocumentURI, eventType event
 			return nil, fmt.Errorf("invalid error-format: %v", config.LintFormats)
 		}
 
+		cmdCtx, cancelCmd := context.WithTimeout(ctx, toolTimeout)
+		defer cancelCmd()
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
-			cmd = exec.CommandContext(ctx, "cmd", "/c", command)
+			cmd = exec.CommandContext(cmdCtx, "cmd", "/c", command)
 		} else {
-			cmd = exec.CommandContext(ctx, "sh", "-c", command)
+			cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
 		}
 		cmd.Dir = rootPath
 		cmd.Env = append(os.Environ(), config.Env...)
@@ -588,7 +627,7 @@ func (h *langHandler) lint(ctx context.Context, uri DocumentURI, eventType event
 			continue
 		}
 		if h.loglevel >= 3 {
-			h.logger.Println("[Ran Lint Command]: "+command)
+			h.logger.Println("[Ran Lint Command]: " + command)
 			h.logger.Println("[Lint Command Output]:", string(b))
 		}
 		if config.LintJQ != "" {
@@ -750,10 +789,18 @@ func (h *langHandler) lint(ctx context.Context, uri DocumentURI, eventType event
 			if config.LintWorkspace {
 				publishedURIs[diagURI] = struct{}{}
 			}
+			line := entry.Lnum - 1 - config.LintOffset
+			if line < 0 {
+				line = 0
+			}
+			col := entry.Col - 1
+			if col < 0 {
+				col = 0
+			}
 			uriToDiagnostics[diagURI] = append(uriToDiagnostics[diagURI], Diagnostic{
 				Range: Range{
-					Start: Position{Line: entry.Lnum - 1 - config.LintOffset, Character: entry.Col - 1},
-					End:   Position{Line: entry.Lnum - 1 - config.LintOffset, Character: entry.Col - 1 + len([]rune(word))},
+					Start: Position{Line: line, Character: col},
+					End:   Position{Line: line, Character: col + len(utf16.Encode([]rune(word)))},
 				},
 				Code:     itoaPtrIfNotZero(entry.Nr),
 				Message:  prefix + entry.Text,
@@ -766,7 +813,12 @@ func (h *langHandler) lint(ctx context.Context, uri DocumentURI, eventType event
 	// Update state here as no possibility of cancelation
 	for _, config := range configs {
 		if config.LintWorkspace {
+			h.mu.Lock()
+			if h.lastPublishedURIs == nil {
+				h.lastPublishedURIs = make(map[string]map[DocumentURI]struct{})
+			}
 			h.lastPublishedURIs[f.LanguageID] = publishedURIs
+			h.mu.Unlock()
 			break
 		}
 	}
@@ -802,7 +854,20 @@ func itoaPtrIfNotZero(n int) *string {
 }
 
 func (h *langHandler) closeFile(uri DocumentURI) error {
+	h.mu.Lock()
 	delete(h.files, uri)
+	if h.pendingLints != nil {
+		delete(h.pendingLints, uri)
+	}
+	conn := h.conn
+	h.mu.Unlock()
+	// Clear diagnostics for the closed document so stale squiggles do not linger.
+	if conn != nil {
+		conn.Notify(context.Background(), "textDocument/publishDiagnostics", &PublishDiagnosticsParams{
+			URI:         uri,
+			Diagnostics: []Diagnostic{},
+		})
+	}
 	return nil
 }
 
@@ -812,23 +877,25 @@ func (h *langHandler) saveFile(uri DocumentURI) error {
 }
 
 func (h *langHandler) openFile(uri DocumentURI, languageID string, version int) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.logger.Printf("Opening file with language ID: %s", languageID)
-	
+
 	// Check if we have configuration for this language
 	if cfgs, ok := h.configs[languageID]; ok {
 		h.logger.Printf("Found %d configurations for language %s", len(cfgs), languageID)
-		
+
 		// Check for passthrough configurations
 		for _, cfg := range cfgs {
 			if cfg.Passthrough != nil {
-				h.logger.Printf("Found passthrough configuration for %s: %s", 
+				h.logger.Printf("Found passthrough configuration for %s: %s",
 					languageID, cfg.Passthrough.Command)
 			}
 		}
 	} else {
 		h.logger.Printf("No configurations found for language: %s", languageID)
 	}
-	
+
 	f := &File{
 		Text:       "",
 		LanguageID: languageID,
@@ -839,14 +906,17 @@ func (h *langHandler) openFile(uri DocumentURI, languageID string, version int) 
 }
 
 func (h *langHandler) updateFile(uri DocumentURI, text string, version *int, eventType eventType) error {
+	h.mu.Lock()
 	f, ok := h.files[uri]
 	if !ok {
+		h.mu.Unlock()
 		return fmt.Errorf("document not found: %v", uri)
 	}
 	f.Text = text
 	if version != nil {
 		f.Version = *version
 	}
+	h.mu.Unlock()
 
 	h.lintRequest(uri, eventType)
 	return nil
@@ -880,20 +950,20 @@ func (h *langHandler) addFolder(folder string) {
 
 // LoggingStream is a wrapper around an io.Reader and io.Writer that logs all data
 type LoggingStream struct {
-	r      io.Reader
-	w      io.Writer
-	logger *log.Logger
-	langID string
+	r       io.Reader
+	w       io.Writer
+	logger  *log.Logger
+	langID  string
 	command string
 }
 
 // NewLoggingStream creates a new logging stream
 func NewLoggingStream(r io.Reader, w io.Writer, logger *log.Logger, langID string, command string) *LoggingStream {
 	return &LoggingStream{
-		r:      r,
-		w:      w,
-		logger: logger,
-		langID: langID,
+		r:       r,
+		w:       w,
+		logger:  logger,
+		langID:  langID,
 		command: command,
 	}
 }
@@ -902,7 +972,7 @@ func NewLoggingStream(r io.Reader, w io.Writer, logger *log.Logger, langID strin
 func (l *LoggingStream) Read(p []byte) (int, error) {
 	n, err := l.r.Read(p)
 	if err == nil && n > 0 {
-		l.logger.Printf("language server passthrough %s %s: notif <-- %s", 
+		l.logger.Printf("language server passthrough %s %s: notif <-- %s",
 			l.langID, l.command, string(p[:n]))
 	}
 	return n, err
@@ -911,7 +981,7 @@ func (l *LoggingStream) Read(p []byte) (int, error) {
 // Write implements io.Writer
 func (l *LoggingStream) Write(p []byte) (int, error) {
 	if len(p) > 0 {
-		l.logger.Printf("language server passthrough %s %s: notif --> %s", 
+		l.logger.Printf("language server passthrough %s %s: notif --> %s",
 			l.langID, l.command, string(p))
 	}
 	return l.w.Write(p)
@@ -942,13 +1012,13 @@ func (h *langHandler) getPassthroughServer(languageID string, passthrough *Passt
 		return server, nil
 	}
 
-	h.logger.Printf("Creating new passthrough server for %s using command: %s %v", 
+	h.logger.Printf("Creating new passthrough server for %s using command: %s %v",
 		languageID, passthrough.Command, passthrough.Args)
-	
+
 	// Create a new server
 	cmd := exec.Command(passthrough.Command, passthrough.Args...)
 	cmd.Env = os.Environ()
-	
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create stdin pipe: %v", err)
@@ -966,13 +1036,13 @@ func (h *langHandler) getPassthroughServer(languageID string, passthrough *Passt
 	// Create a dedicated logger for this passthrough server
 	serverLogger := log.New(h.logger.Writer(), fmt.Sprintf("[PASSTHROUGH:%s] ", passthrough.Command), log.LstdFlags)
 	serverLogger.Printf("Started passthrough language server process (PID: %d)", cmd.Process.Pid)
-	
+
 	server := &PassthroughServer{
-		cmd:    cmd,
-		stdin:  stdin,
-		stdout: stdout,
-		logger: serverLogger,
-		langID: languageID,
+		cmd:     cmd,
+		stdin:   stdin,
+		stdout:  stdout,
+		logger:  serverLogger,
+		langID:  languageID,
 		command: passthrough.Command,
 	}
 
@@ -981,26 +1051,26 @@ func (h *langHandler) getPassthroughServer(languageID string, passthrough *Passt
 
 	// Create a buffered stream using our logging stream
 	stream := jsonrpc2.NewBufferedStream(loggingStream, jsonrpc2.VSCodeObjectCodec{})
-	
+
 	// Create connection with appropriate context
 	server.conn = jsonrpc2.NewConn(context.Background(), stream, jsonrpc2.HandlerWithError(func(ctx context.Context, conn *jsonrpc2.Conn, req *jsonrpc2.Request) (interface{}, error) {
 		// Log incoming requests from the passthrough server
 		if req.Params != nil {
-			serverLogger.Printf("language server passthrough %s %s: notif <-- %s %s", 
+			serverLogger.Printf("language server passthrough %s %s: notif <-- %s %s",
 				languageID, passthrough.Command, req.Method, string(*req.Params))
 		} else {
-			serverLogger.Printf("language server passthrough %s %s: notif <-- %s", 
+			serverLogger.Printf("language server passthrough %s %s: notif <-- %s",
 				languageID, passthrough.Command, req.Method)
 		}
-		
+
 		// Just handle responses, not requests from the server
 		return nil, &jsonrpc2.Error{Code: jsonrpc2.CodeMethodNotFound}
 	}))
-	
+
 	h.passthroughServers[key] = server
-	
+
 	h.logger.Printf("Successfully created passthrough server for %s: %s", languageID, passthrough.Command)
-	
+
 	return server, nil
 }
 
@@ -1039,13 +1109,13 @@ func (h *langHandler) findPassthrough(uri DocumentURI, method string) (*Passthro
 		h.logger.Printf("findPassthrough: Document not found for URI: %s", uri)
 		return nil, "", false
 	}
-	
+
 	h.logger.Printf("findPassthrough: Looking for passthrough config for language: %s", f.LanguageID)
-	
+
 	if cfgs, ok := h.configs[f.LanguageID]; ok {
 		for _, cfg := range cfgs {
 			if cfg.Passthrough != nil {
-				h.logger.Printf("findPassthrough: Found passthrough for %s: %s", 
+				h.logger.Printf("findPassthrough: Found passthrough for %s: %s",
 					f.LanguageID, cfg.Passthrough.Command)
 				return cfg.Passthrough, f.LanguageID, true
 			}
@@ -1054,7 +1124,7 @@ func (h *langHandler) findPassthrough(uri DocumentURI, method string) (*Passthro
 	} else {
 		h.logger.Printf("findPassthrough: No configurations found for language: %s", f.LanguageID)
 	}
-	
+
 	return nil, "", false
 }
 
@@ -1075,16 +1145,16 @@ func (h *langHandler) handle(ctx context.Context, conn *jsonrpc2.Conn, req *json
 	if req.Params != nil {
 		// Try to extract URI from various request types
 		var uri DocumentURI
-		
+
 		switch req.Method {
 		case "textDocument/didOpen", "textDocument/didChange", "textDocument/didSave", "textDocument/didClose",
 			"textDocument/formatting", "textDocument/rangeFormatting", "textDocument/documentSymbol",
 			"textDocument/completion", "textDocument/definition", "textDocument/hover", "textDocument/codeAction":
-			
+
 			// These methods all have a TextDocument parameter with a URI
 			var params struct {
 				TextDocument struct {
-					URI       DocumentURI `json:"uri"`
+					URI        DocumentURI `json:"uri"`
 					LanguageID string      `json:"languageId,omitempty"`
 				} `json:"textDocument"`
 			}
@@ -1095,7 +1165,7 @@ func (h *langHandler) handle(ctx context.Context, conn *jsonrpc2.Conn, req *json
 				}
 			}
 		}
-		
+
 		if uri != "" {
 			// Check if we have a passthrough configuration for this URI
 			passthrough, langID, ok := h.findPassthrough(uri, req.Method)
@@ -1109,20 +1179,20 @@ func (h *langHandler) handle(ctx context.Context, conn *jsonrpc2.Conn, req *json
 					// Forward the request to the passthrough server
 					server.mutex.Lock()
 					defer server.mutex.Unlock()
-					
+
 					if h.loglevel >= 2 {
 						h.logger.Printf("Forwarding %s to passthrough server %s", req.Method, passthrough.Command)
 					}
-					
+
 					// Log the request that's being sent
 					if req.Params != nil {
-						server.logger.Printf("language server passthrough %s %s: notif --> %s %s", 
+						server.logger.Printf("language server passthrough %s %s: notif --> %s %s",
 							langID, passthrough.Command, req.Method, string(*req.Params))
 					} else {
-						server.logger.Printf("language server passthrough %s %s: notif --> %s", 
+						server.logger.Printf("language server passthrough %s %s: notif --> %s",
 							langID, passthrough.Command, req.Method)
 					}
-					
+
 					var result json.RawMessage
 					err = server.conn.Call(ctx, req.Method, req.Params, &result)
 					if err != nil {
@@ -1132,16 +1202,16 @@ func (h *langHandler) handle(ctx context.Context, conn *jsonrpc2.Conn, req *json
 						}
 						return nil, err
 					}
-					
+
 					// Log the result
 					if len(result) > 0 {
-						server.logger.Printf("language server passthrough %s %s: notif <-- %s", 
+						server.logger.Printf("language server passthrough %s %s: notif <-- %s",
 							langID, passthrough.Command, string(result))
 					} else {
-						server.logger.Printf("language server passthrough %s %s: notif <-- empty response", 
+						server.logger.Printf("language server passthrough %s %s: notif <-- empty response",
 							langID, passthrough.Command)
 					}
-					
+
 					return result, nil
 				}
 			}
@@ -1156,6 +1226,9 @@ func (h *langHandler) handle(ctx context.Context, conn *jsonrpc2.Conn, req *json
 		return
 	case "shutdown":
 		return h.handleShutdown(ctx, conn, req)
+	case "exit":
+		h.shutdown()
+		return nil, conn.Close()
 	case "textDocument/didOpen":
 		return h.handleTextDocumentDidOpen(ctx, conn, req)
 	case "textDocument/didChange":
@@ -1198,19 +1271,28 @@ func replaceCommandInputFilename(command, fname, rootPath string) string {
 	ext := filepath.Ext(fname)
 	ext = strings.TrimPrefix(ext, ".")
 
-	command = strings.Replace(command, "${INPUT}", escapeBrackets(fname), -1)
+	command = strings.Replace(command, "${INPUT}", shellQuotePath(fname), -1)
 	command = strings.Replace(command, "${FILEEXT}", ext, -1)
-	command = strings.Replace(command, "${FILENAME}", escapeBrackets(filepath.FromSlash(fname)), -1)
-	command = strings.Replace(command, "${ROOT}", escapeBrackets(rootPath), -1)
+	command = strings.Replace(command, "${FILENAME}", shellQuotePath(filepath.FromSlash(fname)), -1)
+	command = strings.Replace(command, "${ROOT}", shellQuotePath(rootPath), -1)
 
 	return command
 }
 
-func escapeBrackets(path string) string {
-	path = strings.Replace(path, "(", `\(`, -1)
-	path = strings.Replace(path, ")", `\)`, -1)
+// shellQuotePath quotes a path for safe interpolation into a shell command.
+// POSIX sh: single-quote, escaping embedded single quotes. Windows cmd.exe:
+// double-quote, escaping embedded double quotes. A path that needs no
+// quoting would also work, but quoting unconditionally keeps paths with
+// spaces or shell metacharacters (;, $, `, *) from breaking or injecting.
+func shellQuotePath(path string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + strings.ReplaceAll(path, `"`, `\"`) + `"`
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
 
-	return path
+func escapeBrackets(path string) string {
+	return shellQuotePath(path)
 }
 
 func succeeded(err error) bool {

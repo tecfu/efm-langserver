@@ -44,17 +44,22 @@ func (h *langHandler) handleTextDocumentRangeFormatting(_ context.Context, _ *js
 }
 
 func (h *langHandler) rangeFormatRequest(uri DocumentURI, rng Range, opt FormattingOptions) ([]TextEdit, error) {
-	if h.formatTimer != nil {
+	// Debounce is per-document: formatting one file must not suppress a
+	// format request for another.
+	h.mu.Lock()
+	if h.formatTimers == nil {
+		h.formatTimers = make(map[DocumentURI]*time.Timer)
+	}
+	if _, debounced := h.formatTimers[uri]; debounced {
+		h.mu.Unlock()
 		if h.loglevel >= 4 {
 			h.logger.Printf("format debounced: %v", h.formatDebounce)
 		}
 		return []TextEdit{}, nil
 	}
-
-	h.mu.Lock()
-	h.formatTimer = time.AfterFunc(h.formatDebounce, func() {
+	h.formatTimers[uri] = time.AfterFunc(h.formatDebounce, func() {
 		h.mu.Lock()
-		h.formatTimer = nil
+		delete(h.formatTimers, uri)
 		h.mu.Unlock()
 	})
 	h.mu.Unlock()
@@ -127,11 +132,13 @@ Configs:
 			// 2. FORMAT IN-PLACE: The formatter command will now modify the up-to-date file on disk.
 			command := replaceCommandInputFilename(config.FormatCommand, fname, h.rootPath)
 
+			cmdCtx, cancelCmd := context.WithTimeout(context.Background(), toolTimeout)
+			defer cancelCmd()
 			var cmd *exec.Cmd
 			if runtime.GOOS == "windows" {
-				cmd = exec.Command("cmd", "/c", command)
+				cmd = exec.CommandContext(cmdCtx, "cmd", "/c", command)
 			} else {
-				cmd = exec.Command("sh", "-c", command)
+				cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
 			}
 			cmd.Dir = h.findRootPath(fname, config)
 			cmd.Env = append(os.Environ(), config.Env...)
@@ -156,18 +163,21 @@ Configs:
 
 			// Formatting Options
 			for placeholder, value := range options {
-				re, err := regexp.Compile(fmt.Sprintf(`\${([^:|^}]+):%s}`, placeholder))
-				re2, err2 := regexp.Compile(fmt.Sprintf(`\${([^=|^}]+)=%s}`, placeholder))
-				nre, nerr := regexp.Compile(fmt.Sprintf(`\${([^:|^}]+):!%s}`, placeholder))
-				nre2, nerr2 := regexp.Compile(fmt.Sprintf(`\${([^=|^}]+)=!%s}`, placeholder))
+				quoted := regexp.QuoteMeta(placeholder)
+				re, err := regexp.Compile(fmt.Sprintf(`\${([^:|^}]+):%s}`, quoted))
+				re2, err2 := regexp.Compile(fmt.Sprintf(`\${([^=|^}]+)=%s}`, quoted))
+				nre, nerr := regexp.Compile(fmt.Sprintf(`\${([^:|^}]+):!%s}`, quoted))
+				nre2, nerr2 := regexp.Compile(fmt.Sprintf(`\${([^=|^}]+)=!%s}`, quoted))
 				if err != nil || err2 != nil || nerr != nil || nerr2 != nil {
 					h.logger.Println(command+":", err)
 					continue Configs
 				}
 				switch v := value.(type) {
 				default:
-					command = re.ReplaceAllString(command, fmt.Sprintf("$1 %v", v))
-					command = re2.ReplaceAllString(command, fmt.Sprintf("$1=%v", v))
+					// Escape $ in the value: it is expansion syntax in the replacement.
+					escaped := strings.ReplaceAll(fmt.Sprint(v), "$", "$$")
+					command = re.ReplaceAllString(command, "$1 "+escaped)
+					command = re2.ReplaceAllString(command, "$1="+escaped)
 				case bool:
 					const FLAG = "$1"
 					if v {
@@ -199,11 +209,13 @@ Configs:
 			re := regexp.MustCompile(`\${[^}]*}`)
 			command = re.ReplaceAllString(command, "")
 
+			cmdCtx, cancelCmd := context.WithTimeout(context.Background(), toolTimeout)
+			defer cancelCmd()
 			var cmd *exec.Cmd
 			if runtime.GOOS == "windows" {
-				cmd = exec.Command("cmd", "/c", command)
+				cmd = exec.CommandContext(cmdCtx, "cmd", "/c", command)
 			} else {
-				cmd = exec.Command("sh", "-c", command)
+				cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
 			}
 			cmd.Dir = h.findRootPath(fname, config)
 			cmd.Env = append(os.Environ(), config.Env...)
@@ -221,6 +233,13 @@ Configs:
 			}
 		}
 
+		// A non-in-place formatter that prints nothing would otherwise be
+		// taken as "format the document to empty". Treat empty output for
+		// non-empty input as a failed format and try the next config.
+		if !config.FormatInplace && len(b) == 0 && len(text) > 0 {
+			h.logger.Printf("formatter produced no output, ignoring: %s", config.FormatCommand)
+			continue
+		}
 		formatted = true
 
 		if h.loglevel >= 3 {

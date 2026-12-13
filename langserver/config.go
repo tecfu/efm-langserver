@@ -1,7 +1,9 @@
 package langserver
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 
@@ -21,11 +23,17 @@ func LoadConfig(yamlfile string) (*Config, error) {
 	f, err := os.Open(yamlfile)
 	if err != nil {
 		log.Println("efm-langserver: no configuration file")
+		config.Filename = yamlfile
 		return &config, nil
 	}
 	defer f.Close()
 
 	err = yaml.NewDecoder(f).Decode(&config1)
+	if errors.Is(err, io.EOF) {
+		// Empty config file behaves like a missing one: defaults.
+		config.Filename = yamlfile
+		return &config, nil
+	}
 	if err != nil || config1.Version == 2 {
 		f, err = os.Open(yamlfile)
 		if err != nil {
@@ -47,6 +55,17 @@ func LoadConfig(yamlfile string) (*Config, error) {
 		config.Languages = &languages
 	}
 	config.Filename = yamlfile
+	// YAML nulls (``commands:`` with no value) decode the pointer fields to
+	// nil; restore the defaults so callers can dereference safely.
+	if config.Commands == nil {
+		config.Commands = &[]Command{}
+	}
+	if config.Languages == nil {
+		config.Languages = &map[string][]Language{}
+	}
+	if config.RootMarkers == nil {
+		config.RootMarkers = &[]string{}
+	}
 	for _, v := range *config.Languages {
 		for i := range v {
 			if v[i].HoverChars == "" {
